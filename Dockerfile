@@ -9,8 +9,8 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get upgrade -y \
     && python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir --force-reinstall "setuptools==78.1.1" \
-    && python -c "import setuptools; assert setuptools.__version__ == '78.1.1'; print('setuptools:', setuptools.__version__)" \
+    && python -m pip install --no-cache-dir --force-reinstall "setuptools==84.2.1" \
+    && python -c "import setuptools; assert setuptools.__version__ == '84.2.1'; print('setuptools:', setuptools.__version__)" \
     && rm -rf /var/lib/apt/lists/* /root/.cache/pip
 
 # Create dedicated non-root user
@@ -28,7 +28,3 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
 
 CMD ["python", "/app/app.py"]
-
-
-
-

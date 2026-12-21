@@ -1,0 +1,22 @@
+# One-time Argo CD bootstrap manifest.
+# Replace OWNER and REPOSITORY with the GitHub repository that contains this file.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: container-security-lab
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/OWNER/REPOSITORY.git
+    targetRevision: main
+    path: k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: container-security-lab
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

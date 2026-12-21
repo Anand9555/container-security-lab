@@ -1,0 +1,235 @@
+name: Container Security CI and Argo CD GitOps
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *" # Daily vulnerability refresh at 07:30 IST
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: container-sec-lab
+  ECR_REPOSITORY: container-sec-lab
+  AWS_REGION: ap-south-1
+
+jobs:
+  build-and-scan:
+    name: Build, scan, and enforce security policy
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build container image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --tag "${IMAGE_NAME}:${GITHUB_SHA}" .
+
+      - name: Create reports directory
+        run: mkdir -p reports
+
+      # This action provisions/runs Trivy on the GitHub-hosted runner.
+      # No Trivy installation is required on Anand's Windows laptop.
+      - name: Trivy image scan - full JSON report
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: container-sec-lab:${{ github.sha }}
+          format: json
+          output: reports/trivy-image.json
+          exit-code: '0'
+          vuln-type: os,library
+          scanners: vuln
+
+      - name: Trivy SBOM - CycloneDX
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: container-sec-lab:${{ github.sha }}
+          format: cyclonedx
+          output: reports/sbom.cdx.json
+          exit-code: '0'
+
+      - name: Trivy Kubernetes and IaC configuration scan
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: json
+          output: reports/trivy-config.json
+          exit-code: '0'
+
+      - name: Trivy repository secret scan
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          format: json
+          output: reports/trivy-secrets.json
+          exit-code: '0'
+
+      - name: Upload scan reports even when a security gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-security-reports-${{ github.run_id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Security gate - block fixed HIGH and CRITICAL image vulnerabilities
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: container-sec-lab:${{ github.sha }}
+          vuln-type: os,library
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Security gate - block HIGH and CRITICAL configuration findings
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+      - name: Security gate - block detected repository secrets
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: '1'
+
+      - name: Save the exact scanned image for publishing
+        if: success()
+        shell: bash
+        run: docker save "${IMAGE_NAME}:${GITHUB_SHA}" --output "$RUNNER_TEMP/container-sec-lab.tar"
+
+      - name: Upload the exact scanned image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scanned-container-image
+          path: ${{ runner.temp }}/container-sec-lab.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-and-update-gitops:
+    name: Publish approved image and update GitOps manifest
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.ENABLE_ECR_PUBLISH == 'true'
+    needs: build-and-scan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Checkout source and manifests
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Download the exact scanned image
+        uses: actions/download-artifact@v4
+        with:
+          name: scanned-container-image
+          path: ${{ runner.temp }}/image
+
+      - name: Load scanned image
+        run: docker load --input "${{ runner.temp }}/image/container-sec-lab.tar"
+
+      - name: Configure AWS credentials using GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push scanned image to ECR and capture immutable digest
+        id: publish
+        shell: bash
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${GITHUB_SHA}"
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker tag "${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_URI}"
+          # Make workflow reruns safe when ECR tag immutability is enabled.
+          if ! aws ecr describe-images \
+            --repository-name "${ECR_REPOSITORY}" \
+            --image-ids "imageTag=${IMAGE_TAG}" >/dev/null 2>&1; then
+            docker push "${IMAGE_URI}"
+          else
+            echo "Immutable image tag already exists; reusing it."
+          fi
+          IMAGE_DIGEST="$(aws ecr describe-images \
+            --repository-name "${ECR_REPOSITORY}" \
+            --image-ids "imageTag=${IMAGE_TAG}" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)"
+          if [[ -z "${IMAGE_DIGEST}" || "${IMAGE_DIGEST}" == "None" ]]; then
+            echo "Could not resolve the pushed ECR image digest" >&2
+            exit 1
+          fi
+          DEPLOY_IMAGE="${ECR_REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
+          echo "DEPLOY_IMAGE=${DEPLOY_IMAGE}" >> "$GITHUB_ENV"
+          {
+            echo "### Published image"
+            echo "\`${DEPLOY_IMAGE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update Kubernetes manifest to the immutable image digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          manifest = Path("k8s/deployment.yaml")
+          text = manifest.read_text(encoding="utf-8")
+          image = os.environ["DEPLOY_IMAGE"]
+          updated, count = re.subn(
+              r"(?m)^(\s*image:\s*).+$",
+              lambda match: match.group(1) + image,
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("Expected exactly one container image field in k8s/deployment.yaml")
+          manifest.write_text(updated, encoding="utf-8")
+          PY
+
+      - name: Commit GitOps manifest update
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add k8s/deployment.yaml
+          if git diff --cached --quiet; then
+            echo "No GitOps manifest changes to commit."
+          else
+            git commit -m "chore(gitops): deploy ${GITHUB_SHA} [skip ci]"
+            git push origin HEAD:main
+          fi

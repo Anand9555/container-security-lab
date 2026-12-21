@@ -5,12 +5,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Update OS packages and vulnerable Python tooling
+# Keep unused Python build tooling out of the runtime image
 RUN apt-get update \
     && apt-get upgrade -y \
-    && python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir --force-reinstall "setuptools==84.2.1" \
-    && python -c "import setuptools; assert setuptools.__version__ == '84.2.1'; print('setuptools:', setuptools.__version__)" \
+    && python -m pip uninstall --yes pip setuptools \
+    && python -c "import importlib.util; assert importlib.util.find_spec('pip') is None; assert importlib.util.find_spec('setuptools') is None" \
     && rm -rf /var/lib/apt/lists/* /root/.cache/pip
 
 # Create dedicated non-root user

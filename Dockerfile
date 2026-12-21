@@ -8,8 +8,9 @@ WORKDIR /app
 # Update OS packages and vulnerable Python tooling
 RUN apt-get update \
     && apt-get upgrade -y \
-    && python -m pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" \
-    && python -c "import setuptools; print('setuptools:', setuptools.__version__)" \
+    && python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip install --no-cache-dir --force-reinstall "setuptools==78.1.1" \
+    && python -c "import setuptools; assert setuptools.__version__ == '78.1.1'; print('setuptools:', setuptools.__version__)" \
     && rm -rf /var/lib/apt/lists/* /root/.cache/pip
 
 # Create dedicated non-root user

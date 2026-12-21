@@ -44,7 +44,7 @@ jobs:
       # This action provisions/runs Trivy on the GitHub-hosted runner.
       # No Trivy installation is required on Anand's Windows laptop.
       - name: Trivy image scan - full JSON report
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: container-sec-lab:${{ github.sha }}
           format: json
@@ -54,7 +54,7 @@ jobs:
           scanners: vuln
 
       - name: Trivy SBOM - CycloneDX
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: container-sec-lab:${{ github.sha }}
           format: cyclonedx
@@ -62,7 +62,7 @@ jobs:
           exit-code: '0'
 
       - name: Trivy Kubernetes and IaC configuration scan
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -71,7 +71,7 @@ jobs:
           exit-code: '0'
 
       - name: Trivy repository secret scan
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -90,7 +90,7 @@ jobs:
           retention-days: 30
 
       - name: Security gate - block fixed HIGH and CRITICAL image vulnerabilities
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: container-sec-lab:${{ github.sha }}
           vuln-type: os,library
@@ -100,7 +100,7 @@ jobs:
           exit-code: '1'
 
       - name: Security gate - block HIGH and CRITICAL configuration findings
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -108,7 +108,7 @@ jobs:
           exit-code: '1'
 
       - name: Security gate - block detected repository secrets
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
